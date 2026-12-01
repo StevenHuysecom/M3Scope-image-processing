@@ -1,136 +1,153 @@
-# Tracking in 3D #
+# M3Scope image processing
 
-This repository holds all of the codes used in [insert Link to paper]. The way the data is processed is entirely described in the supplementary information of the articles.
+MATLAB code for processing data from the **M³Scope**, a multiplane, multimodal widefield microscope. It handles both multiplane 3D data and standard 2D data. The pipeline covers:
 
-### What is this repository for? ###
+- **Calibration**: plane positions, channel registration, super-resolution and z calibration, and rotational calibration
+- **Per-channel analyses**:
+  - 3D/2D single-particle tracking (translational and rotational)
+  - Cell segmentation
+  - Quantitative phase imaging
+  - DDM, TICS and TARDIS
+- **Downstream microrheology**: MSD, diffusion coefficients, viscosity and motion classification
 
-Tracking particles in three-dimension. The software allows for tracking particle in three-dimension when a time-series of z-stack is provided to it. If only a single 2D image is provided for each time point, the tracking is then perform in 2D.
+The code builds on [BorisLouis/3D-image-processing](https://github.com/BorisLouis/3D-image-processing) (B. Louis, R. Camacho).
 
-### How do I get set up? ###
+---
 
-You will need to install bio-format for some of the extension (.his) see https://www.openmicroscopy.org/bio-formats/downloads/ where you can download the matlab toolbox.
+## Requirements
 
-#### 2D time-series ####
-If you're data is composed of a time-series of 2D images (standard widefield or confocal microscope), the main code you will be using is the *mainTrackingExp.m*.
+- MATLAB R2021a or newer. The GUIs use `uifigure`.
+- Toolboxes: Image Processing, Optimization, Statistics and Machine Learning, Curve Fitting, and Parallel Computing (optional). `+CytosolSegNet` also needs the Deep Learning Toolbox.
+- [Bio-Formats](https://www.openmicroscopy.org/bio-formats/downloads/). The MATLAB toolbox is included as `+bfmatlab` and `bioformats_package.jar`.
 
-The first block two blocks of code in  *mainTrackingExp.m* aim are intended for user input:
+## Installation
 
-path2ZCal and path2SRCal are only used for 3D analysis and need specialized calibration files, thus they should be left empty for the software to know that they should not be used:
-path2ZCal = [];
-path2SRCal = [];
+```matlab
+addpath(genpath('path\to\M3Scope-image-processing'))
+```
 
-file.path should be the path to the main folder of your analysis, that is, a folder that contains subfolder (e.g. mov1,mov2,mov3) which contains the data files. This convoluted system is due to the way our microscope encapsulated each dataset in a new subfolder which makes it easier for us to process. However, this allows to process multiple data set simultaneously. Typically you want to analyze data in group acquired in the same conditions. Here is an example of folder in which you want to process the folder containing data acquired on the 28 of August (the date, month, etc... are not needed, it is just an example taken out of the way I organize my data but there is no restriction as to the naming of the folders and subfolders as long as they exist on your computer or connected hard drive):
+`javaclasspath.txt` contains an absolute path to `bioformats_package.jar`. Edit it to point to the jar in your clone, or remove it and call `javaaddpath('path\to\bioformats_package.jar')` once per session.
 
-file.path  = 'C:\Users\X\Documents\2020-Data\August\28\'
+---
 
-file.ext should give the extension you are using. Currently **the code can only process .ome.tif (3D), .his and .tif files.** If you have another extension, we advice you to either convert the movie to .tif using imagej or to contact us so we can perform the modifications needed(see contact info at the bottom).
+## Data organisation
 
-path2Cal is also for 3D multiplane data and should therefore be left empty here:
-path2Cal = [];
+All `main*.m` scripts take `file.path` as a **parent folder**. Each subfolder of that folder holds one movie, and every subfolder is processed:
 
-The rest of the first block is linked to the detection and tracking parameters:
-%detection parameter
-detectParam.delta = 6;
-detectParam.chi2  = 80;
-detectParam.consThresh = 4;
-%tracking parameter
-trackParam.radius  = 500;
-trackParam.memory  = 3;
+```
+file.path/
+├── 2DCal/            % calibration movies (one subfolder per stack)
+├── mov1/  xxx.ome.tif
+├── mov2/  xxx.ome.tif
+└── ...
+```
 
-We advice to keep the default parameter for most of these. The parameter that you might want to change is the chi2 which is sort of our detection threshold. If you are looking at very bright object going slightly above 80 could be good 80-120 (if you see that detection is done on diffraction rings for instance). On the other hand you might want to put it as low as 24 if you are working with very dim particles (e.g. single-molecules).
+Supported extensions are `.ome.tif`, `.tif`, `.his`, `.lif`, `.spe` and `.mpg`. Results (`.mat`, figures) are written next to the data, in the movie subfolders or in `file.path`.
 
-Regarding tracking the radius parameter describe the maximum distance you expect a particle have move between to consecutive time point. This value typically needs to be adapted as it will depend on both your framerate and the speed at which your object moves. Keep in mind that if a large value is picked there will still be some discrimination step if more than one particle is within the radius chosen while you can easily "lose" particles if you chose this radius too small, therefore we advice to always aim a bit higher than what you expect th motion to be.
+`info.runMethod = 'load'` reuses existing results if they are found. `'run'` forces a full re-analysis.
 
-The second block contains information about the processing of the data:
+---
 
-%% Storing info about the file
-info.type = 'normal'; %normal or transmission
-info.runMethod = 'load'; % load or run
-info.frame2Load = 'all'; % 'all' or a range of number e.g. 1:100
-info.fitMethod  = 'Phasor'; %Phasor or Gauss (need to be the same as ZCal if using PSFE
-info.zMethod = 'Intensity'; %Intensity, 3DFit or PSFE
-info.calibrate = false; %true to recalibrate;
+## Workflow
 
-info.type indicates wheter, in the movie, the object of interest are bright (darkfield or fluorescence == normal) or dark (transmission)
-info.runMethod, indicates if you want to rerun the analysis(run) or load from potentially existing data (load). In the later case, the analysis will simply run if no data is found and thus is typically the default value. However, if you are not happy with the results you can rerun the analysis by changing this parameter to run.
+### 1. Calibrations
 
-info.frame2Load indicates the range of frame you want to process (e.g. 1:100, 23:75 or 'all')
-info.fitMethod is what fit you want to use either the phasor approach from Martens et al 2018 or a 2D gaussian. The phasor approach is significantly faster and has similar accuracy so we picked it as default
+Run these in order. Only the plane calibration is mandatory for multiplane data.
 
-info.zMethod is only used for 3D data so you do not need to mind its value in this case.
-info.calibrate, false is default. Since the data is not 3D you most likely will not need to put it ever
+| Script | Class | Purpose | Output |
+|---|---|---|---|
+| `mainPlaneCalibration.m` | `Core.MPPlaneCalibration` | Finds the 8 (2 cams × 4) planes, ROIs and their z positions, using a bead z-stack | 2D calibration in the `2DCal` folder. If `offTarget` is > 20 nm, check the alignment. |
+| `main2DChannelCalibration.m` | `Core.Channel2DCalibration` | Registers the channels for single-plane 2D data (e.g. `.his`) | channel calibration |
+| `mainSRCalibration.m` | `Core.SRCalibrationMultiModal` | Sub-pixel plane-to-plane registration (translation/rotation) for 3D localisation | SR calibration |
+| `mainZCalibration.m` | `Core.ZCalibration` | Calibrates z from the PSF ellipticity. Only needed for `zMethod = 'PSFE'`. | z calibration |
+| `mainRotCalibration.m` | `Core.TrackingExperimentRotational` | Calibrates intensity/amplitude for rotational tracking of Au bipyramids | `RotCalib.mat` |
 
-Once these values are adapted to your need, you can press run ! A dialog should popup asking about the pixel size and the Full width half maximum you expect your particle of interest to have (in pixels)
+### 2. Experiment analysis: `mainMultiModalExp.m`
 
-The code will then run and hopefully after some minutes you will get a popup saying that your data was sucessfully saved. All the track traces from the different movies you analyzed will be stored in the main folder you provided in file.path in a single mat.file.
+```matlab
+path2Cal  = 'X:\...\2DCal';          % plane calibration
+path2SRCal = []; path2ZCal = [];     % optional
+file.path = 'X:\...\experiment';     % parent folder of the movies
+[info, info1, info2, file] = UserInput.infoGUI(file);
+exp = Core.MultiModalExperiment(file, path2Cal, info, info1, info2, path2SRCal, path2ZCal);
+exp.RetrieveMovies;
+exp.RunAnalysis;
+```
 
-#### 3D time-series ####
+`UserInput.infoGUI` opens a window with three sections:
 
-We only use .ome.tif files and can only process multiplane microscopy data at the moment so if you are not using the same format we advice you to contact us (see contact below) for information about how to get setup or if you want us to extend the code so you can process your data. 
+- **General settings**: extension, `normal`/`transmission`, `run`/`load`, `2D`/`3D`, multimodal on/off, pixel size (nm), FWHM (px), frames to load, a test frame, and an optional ROI or cytoplasm mask (`drawROI`).
+- **Channel 1 and Channel 2**: each channel (one per camera) gets its own analysis type and parameters:
 
-If using the same format as us here is the information you need to get setup (please read the 2D section too, only the info specific to 3D will be explained here):
+| Channel type | What it does | Key parameters | Main output |
+|---|---|---|---|
+| Translational Tracking | Detection (`MaxLR` = GLRT, or `Intensity`), phasor/Gauss localisation, 3D position from plane intensities, tracking | `delta`, `chi2` (detection threshold: about 24 for single molecules, 80–120 for bright particles), `consThresh`, `track.radius` (nm), `track.memory` (frames), drift correction | `Traces3D.mat` per movie, `traces3D*.mat` |
+| Rotational Tracking | Both channels track the same particles in orthogonal polarisations, which gives in- and out-of-plane orientation | as above, plus `Bipyramid` size and `RotationalCalib` | `TracesChannel*`, `TracesDiff*` |
+| Segmentation | Threshold-based cell or cytoplasm segmentation | `threshold`, `diskDim`, `GlobalBgThr` | `SegmentMovie*` |
+| Phase | Quantitative phase from the multiplane stack (`+QP_package`) | NA, illumination NA, refractive index, λ, Δλ, `alpha` (calibration optional), mirror flags | `PhaseMovie*`, `PhaseMapsPerPlane*` |
+| DDM | Differential dynamic microscopy | particle radius, exposure time, Qmin/Qmax, temperature, bleaching correction, diffusion fit range | `DDMResults.mat` |
+| TICS | Temporal image correlation, diffusion and viscosity maps | exposure time, particle radius, TICS window, SACF (ω), wavelength, NA | `TICSResults.mat` |
+| TARDIS | Jump-distance analysis of localisations with no linking (`+TARDISanalysis`) | frame time, localisation uncertainty, populations, background frame distances | TARDIS fit results |
 
-In addition to the information provided above you will need to take a bit more care with the following:
-info.zMethod is intensity by default and use the same methods as in the paper in which we used this code ([insert Link]). PSFE is possible but need an additional calibration file (zCalibration). 3DFit is still in development and is therefore not advice.
+Each channel is analysed separately. For rotational tracking, the two channels are consolidated afterwards.
 
-info.calibrate can be change to true if it turned out that your 2D calibration (that determines the distance between your planes, more details later) was not good and you recalculated, you will need to recalibrate the experimental data with the new calibration.
+### 3. Microrheology: `mainCalcMSD_microrheology.m`
 
-#### 2D Calibration ####
-As explained in the paper we use a sample where fluorescent beads are spun cast onto a coverslip and we acquired a few z stack making sure that the range of the z stack is large enought so the beads will be in focus at some point in each of the planes. 
+```matlab
+[raw.FilePath, info.Experiment, ...] = UserInput.CalcMSDinfoGUI;
+M = MicrorheologyAnalysis.Microrheology(raw, info);
+M.setMovies;
+M.RunAnalysis;
+```
 
-To get the 2D calibration file you will have to run *mainPlaneCalibration.m*
+This step reads the trace files from step 2 (`traces3D_`, `TracesWMask`, `TraceswPhase` and so on). It calculates, per trace and per channel:
 
-To run this code you just have to provide the main folder of analysis (folder containing subfolder each containing 1 Movie) for example:
-file.path  = 'C:\Users\X\Documents\2020-Data\August\28\2DCal'
-file.ext = '.ome.tif'
+- the MSD and the diffusion coefficient (fit over `DiffFit` points)
+- the anomalous exponent α and the diffusion type
+- the viscosity, using Stokes–Einstein with the particle radius and temperature
+- the confinement radius
+- a step-size analysis
+- for rotational data, the rotational diffusion
 
-The data will be saved in the same path. When using *mainTrackingExp.m* you will need to provide that path as the calibraiton:
-path2Cal = 'C:\Users\X\Documents\2020-Data\August\28\2DCal'
+Traces shorter than `MinSize` are discarded, and long traces can be cut into pieces of `CutTraces` frames. Results are saved as `ResCalcMSD<n>.mat` in each data folder. The script loops over a list of subfolders, so it can batch-process several conditions.
 
-The software will automatically search for the calibration file that is saved by *mainPlaneCalibration.m*
- 
-#### SR Calibration ####
+---
 
-The SRCalibration is run on the same data as the 2D Calibration. You need to run *mainSRCalibration.m*. This code will correct mismatch between the different z planes with subpixel accuracy it is therefore not mandatory but adviced to increase the accuracy of your tracked trace.
+## Package overview
 
-To run this code you just have to provide the main folder of analysis (folder containing subfolder each containing 1 Movie) for example:
-file.path  = 'C:\Users\X\Documents\2020-Data\August\28\2DCal'
-file.ext = '.ome.tif'
+| Package | Content |
+|---|---|
+| `+Core` | Experiment and movie classes: `MultiModalExperiment`, `MPMovie`, `MPTrackingMovie(Rotational)`, `MPPhaseMovie`, `MPSegmentMovie`, `MPDDMMovie`, `MPTICSMovie`, `MPTARDISMovie`, and the calibration classes |
+| `+Load` | Readers for `.his`, `.tif`, `.ome.tif` and `.lif`, plus folder handling |
+| `+Localization` | Detection (GLRT, intensity), phasor and Gaussian fitting, radial centre, focus metric |
+| `+mpSetup` | Multiplane setup: channel finding, ROIs, plane positions, image registration |
+| `+MSD` | MSD, diffusion coefficients, α, viscosity, confinement, trap stiffness, rotational speed |
+| `+MicrorheologyAnalysis` | Microrheology pipeline (translational and rotational), viscosity maps |
+| `+TARDISanalysis` | TARDIS jump-distance fitting (custom PDFs, background estimation) |
+| `+QP_package` | Quantitative phase retrieval |
+| `+CytosolSegNet` | U-Net cytosol segmentation from temporal projections of `.his` movies. Start with `demo_pipeline.m`. |
+| `+imSegmentation`, `+SDcalc` | Threshold segmentation and shape descriptors |
+| `+EmitterSim`, `+ImageNoise` | Simulation of PSFs and noisy images |
+| `+Plotting`, `+Misc`, `+SimpleFitting`, `+Minimization`, `+imProc`, `+dataStorage`, `+expMic`, `+rendering3D` | Utilities (plotting, ROI selection, Hungarian assignment, TIFF writing, 3D rendering) |
+| `+UserInput` | Parameter GUIs (`infoGUI`, `CalcMSDinfoGUI`, `SegmentDiameterGUI`) |
+| `+bfmatlab`, `bf*.m`, `bioformats_package.jar` | Bio-Formats MATLAB toolbox |
+| `Cellular-Imaging-…-ImagingLIF`, `rharkes-RawLIFreader` | Third-party Leica `.lif` readers |
 
-The data will be saved in the same path. When using *mainTrackingExp.m* you will need to provide that path as the calibraiton:
-path2SRCal = 'C:\Users\X\Documents\2020-Data\August\28\2DCal'
+---
 
-The software will automatically search for the SRcalibration file that is saved by *mainSRCalibration.m*.
+## Typical parameters
 
-Therefore, in *mainTrackingExp.m* both path2Cal and path2SRCal should have the same path given
+| Sample | `chi2` | `delta` | `track.radius` |
+|---|---|---|---|
+| Single molecules, dim NPs | 24–35 | 6 | depends on D and frame rate |
+| Bright NPs or beads | 80–120 | 6–10 | ~1.5× the expected max step |
 
-#### Z Calibration ####
-**This should only be used if using PSFE as a zMethod otherwise leave empty as described in the 2D**. To calculate a zCalibration, you will need to run mainZCalibration.m. You will need to have zStack of data suspended in 3D in a matrix as close as possible as the one you want to analyze but with the beads immobile. Potentially this could be run on the 2D calibration data but you risk to take into account abberation and optical effect from the 2D sample which might be different in your sample. The aim of this code is to calibrate the effect of the PSF engineering plate you have put in the system by quantifying the ellipticity as a function of z position.
+Choose `track.radius` generously, because ambiguous links are resolved by global assignment (`+Minimization/munkres`).
 
-We advice to left the parameter as default, you only need to provide the file.path and path2Cal since the data needs to be 2D calibrated to be thoroughly analyzed.
+## Contact
 
-The path you give in File.path in *mainZCalibration* needs to be place in path2ZCal in *mainTrackingExp.m* after succesful Zcalibration.
+Steven Huysecom, Molecular Imaging and Photonics, KU Leuven ([steven.huysecom@kuleuven.be](mailto:steven.huysecom@kuleuven.be))
 
-Once you perform all the calibrations, you can follow the 2D part for the use of *mainTrackingExp.m* ! Remember that only the 2D Calibration is really mandatory and that is valid only for multiplane data. Confocal or other type of microscopy do not need to calibrate the position of the planes since you input it as a zstack parameter but we cant handle that type of data at the moment, please contact us for help.
+## License
 
-
-# Output Data
-Coordinate of the detected particles before and after fitting are saved in the subfolder of the respective movie. If you are only interested in localizing and not tracking you can therefore use this .mat file to process your data further.
-
-The tracked particles for the movie in all subfolder is saved in the main folder as trackResults.mat. It contains a structure containing info about the parameter used, the path where of the data from which it was taken and the traces.
-The traces are contain in a cell array as follow:
-
-1) First column:
-1 cell for each trace containing a table with the x,y,z coordinate and other intermediate results, once loaded into matlab it can be access as follow:
-trackRes.trace{i,1}.row
-trackRes.trace{i,1}.col
-trackRes.trace{i,1}.z
-
-where row index correspond to y, col index corresponds to x, and i correspond to the index of the trace you want to extract.
-
-2) Second column:
-Contains the index to which movie the particle belong so if you would ever run different condition together or want to compare different movies from the same condition you can do it by separating the particle list according to the movie they were taken from.
-
-# Who do I talk to? 
-
-If you have any problem just contact Boris Louis (Boris.louis@kuleuven.be) or Rafael Camacho (rafael.camacho@gu.se)
+MIT (see `LICENSE`).
